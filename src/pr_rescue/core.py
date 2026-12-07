@@ -10,6 +10,8 @@ import time
 from dataclasses import asdict, dataclass
 
 GH_TIMEOUT = 120
+# GitHub computes mergeability lazily: the first query starts the computation and answers UNKNOWN
+UNKNOWN_RETRY_WAIT = 5
 
 _FIELDS = """
   ... on PullRequest {
@@ -213,14 +215,23 @@ def classify(pr: dict, author: str, now: dt.datetime, successors: dict[tuple[str
         waiting, reason = "maintainers", "approved, not merged"
     else:
         waiting, reason = "maintainers", "waiting for review"
+        if pr.get("mergeable") == "UNKNOWN":
+            reason += " (GitHub has not computed mergeability yet: run again for conflicts)"
     return Finding(**common, state="open", waiting_on=waiting, reason=reason, idle_days=idle)
 
 
-def scan(author: str, fetch=gh_graphql, now: dt.datetime | None = None, include_own: bool = False) -> list[Finding]:
+def scan(
+    author: str, fetch=gh_graphql, now: dt.datetime | None = None, include_own: bool = False, sleep=time.sleep
+) -> list[Finding]:
     """Classify the author's open PRs and stale-bot-closed PRs in other people's repositories."""
     now = now or dt.datetime.now(dt.timezone.utc)
     scope = "" if include_own else f" -user:{author}"
-    open_prs = search(f"is:pr is:open author:{author} archived:false{scope}", fetch)
+    q_open = f"is:pr is:open author:{author} archived:false{scope}"
+    open_prs = search(q_open, fetch)
+    if any(p.get("mergeable") == "UNKNOWN" for p in open_prs):
+        sleep(UNKNOWN_RETRY_WAIT)
+        again = {(p["repository"]["nameWithOwner"], p["number"]): p for p in search(q_open, fetch)}
+        open_prs = [again.get((p["repository"]["nameWithOwner"], p["number"]), p) for p in open_prs]
     closed = search(f"is:pr is:closed is:unmerged author:{author} archived:false{scope}", fetch)
     merged = search(f"is:pr is:merged author:{author}{scope} updated:>{(now - dt.timedelta(days=365)).date()}", fetch)
 
