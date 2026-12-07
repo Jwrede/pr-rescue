@@ -124,6 +124,27 @@ def test_scan_links_resubmissions_and_sorts():
     assert all("-user:me" in q for q in fake.queries)
 
 
+def test_scan_asks_again_when_mergeability_is_unknown():
+    class Sequence(FakeGitHub):
+        calls = 0
+
+        def __call__(self, query, q=None, cursor=None):
+            if "is:open" in q:
+                self.calls += 1
+                self.pages["open"] = [pr(40, mergeable="UNKNOWN" if self.calls == 1 else "CONFLICTING"), pr(41)]
+            return super().__call__(query, q, cursor)
+
+    fake, waits = Sequence({"open": [], "closed": [], "merged": []}), []
+    findings = {f.number: f for f in scan("me", fetch=fake, now=NOW, sleep=waits.append)}
+    assert fake.calls == 2 and waits == [5]
+    assert findings[40].reason == "merge conflict" and findings[41].reason == "waiting for review"
+
+
+def test_still_unknown_mergeability_is_reported():
+    f = classify(pr(42, mergeable="UNKNOWN"), "me", NOW, {})
+    assert f.waiting_on == "maintainers" and "not computed mergeability" in f.reason
+
+
 def test_cli_json(monkeypatch, capsys):
     monkeypatch.setattr(cli, "scan", lambda author, include_own=False: [])
     assert cli.main(["--author", "me", "--json"]) == 0
